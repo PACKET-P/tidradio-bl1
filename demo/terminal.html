@@ -1,0 +1,132 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>TIDRADIO BL-1 terminal</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+  :root { color-scheme: light dark; font-family: system-ui, sans-serif; --line: #8884; }
+  * { box-sizing: border-box; }
+  body { margin: 0; display: flex; flex-direction: column; height: 100vh; }
+  header { padding: .5rem .8rem; border-bottom: 1px solid var(--line); display: flex; gap: .5rem .9rem; flex-wrap: wrap; align-items: center; }
+  header label { display: flex; gap: .3rem; align-items: center; font-size: .85rem; }
+  header .group { display: flex; gap: .4rem; align-items: center; padding-left: .9rem; border-left: 1px solid var(--line); }
+  #status { margin-left: auto; font-size: .85rem; opacity: .8; }
+  #repo { font-size: .85rem; }
+  #out { flex: 1; margin: 0; padding: .6rem .8rem; overflow-y: auto; white-space: pre-wrap; word-break: break-all;
+         font: 14px/1.35 ui-monospace, Consolas, monospace; }
+  .rx {} .tx { color: #2a7; } .sys { color: #888; font-style: italic; } .hex { color: #a70; } .at { color: #36c; }
+  form { display: flex; gap: .4rem; padding: .6rem .8rem; border-top: 1px solid var(--line); }
+  #line { flex: 1; font: 14px ui-monospace, Consolas, monospace; padding: .35rem; }
+  button, select, input { font: inherit; padding: .3rem .6rem; }
+  #unsupported { display: none; padding: .6rem .8rem; background: #c332; border-bottom: 1px solid var(--line); }
+</style>
+</head>
+<body>
+<div id="unsupported">Web Bluetooth is not available in this browser. Use Chrome or Edge, and open this page from
+  https://, http://localhost or file://.</div>
+<header>
+  <button id="connect">Connect</button>
+  <button id="disconnect" disabled>Disconnect</button>
+  <label>Line end
+    <select id="eol"><option value="\r" selected>CR</option><option value="\r\n">CR LF</option><option value="\n">LF</option><option value="">none</option></select>
+  </label>
+  <label><input type="checkbox" id="echo"> local echo</label>
+  <label><input type="checkbox" id="hex"> hex view</label>
+  <button id="ctrlc" disabled>Ctrl-C</button>
+  <button id="clear">Clear</button>
+  <span class="group">
+    <label title="The dongle's serial speed to the radio. It is stored on the dongle, and the vendor tool changes it per radio model">Dongle baud
+      <select id="baud" disabled><option>115200</option><option>57600</option><option>38400</option><option>9600</option></select>
+    </label>
+    <button id="baudget" disabled>Read</button>
+    <button id="baudset" disabled>Set + reset</button>
+  </span>
+  <span id="status">not connected</span>
+  <a id="repo" hidden>source &amp; docs</a>
+</header>
+<pre id="out"></pre>
+<form id="form">
+  <input id="line" autocomplete="off" spellcheck="false" placeholder="type a command, Enter to send (Up/Down: history, Ctrl-C: interrupt)" disabled>
+  <button id="send" disabled>Send</button>
+</form>
+
+<script src="../dist/bl1.js"></script>
+<script>
+"use strict";
+// A demo of the tidradio-bl1 library: a terminal for a radio's console through the BL-1 dongle. The library is in
+// ../dist/bl1.js (a classic script, so this page works from file://); ../src/bl1.mjs is the same code as a module.
+const { BL1, TextTerminal, BAUD_CODES } = TidradioBL1;
+const $ = id => document.getElementById(id);
+const out = $("out");
+const bl1 = new BL1();
+const term = new TextTerminal(bl1);
+const hist = []; let hpos = 0, lastKind = "";
+
+function log(text, kind) {
+  // a new line when the kind of output changes mid-line, so a radio's text and our notes never run together
+  if (kind !== lastKind && lastKind && out.lastChild && !out.lastChild.textContent.endsWith("\n")) out.appendChild(document.createTextNode("\n"));
+  lastKind = kind;
+  const s = document.createElement("span"); s.className = kind; s.textContent = text; out.appendChild(s);
+  out.scrollTop = out.scrollHeight;
+}
+const setStatus = t => { $("status").textContent = t; };
+function ui(on) {
+  $("connect").disabled = on; $("disconnect").disabled = !on;
+  for (const id of ["line", "send", "ctrlc", "baud", "baudget", "baudset"]) $(id).disabled = !on;
+}
+const hexOf = b => Array.from(b, x => x.toString(16).padStart(2, "0")).join(" ");
+const unesc = s => s.replace(/\\r/g, "\r").replace(/\\n/g, "\n");
+
+// What the radio sends: text through the terminal layer, or hex when asked
+term.on("text", s => { if (!$("hex").checked) log(s, "rx"); });
+bl1.on("data", b => { if ($("hex").checked) log(hexOf(b) + "\n", "hex"); });
+bl1.on("at", s => log("[dongle] " + s.replace(/\r?\n/g, " ").trim() + "\n", "at"));
+bl1.on("disconnect", () => { ui(false); setStatus("disconnected"); log("disconnected\n", "sys"); });
+
+$("connect").onclick = async () => {
+  try {
+    setStatus("connecting…");
+    await bl1.connect();
+    ui(true); setStatus("connected: " + bl1.name); $("line").focus();
+    try { log(`dongle ${await bl1.getName()}, ${await bl1.getBaud()} baud to the radio\n`, "sys"); } catch (e) { log("dongle query failed: " + e.message + "\n", "sys"); }
+  } catch (e) { setStatus("not connected"); log((e.name === "NotFoundError" ? "cancelled" : "connect failed: " + e.message) + "\n", "sys"); }
+};
+$("disconnect").onclick = () => bl1.disconnect();
+$("form").addEventListener("submit", async ev => {
+  ev.preventDefault();
+  const t = $("line").value; $("line").value = "";
+  if (t) { hist.push(t); hpos = hist.length; }
+  if ($("echo").checked) log(t + "\n", "tx");
+  try { await bl1.write(t + unesc($("eol").value)); } catch (e) { log("write failed: " + e.message + "\n", "sys"); }
+});
+$("line").addEventListener("keydown", ev => {
+  if (ev.key === "ArrowUp" && hpos > 0) { $("line").value = hist[--hpos]; ev.preventDefault(); }
+  else if (ev.key === "ArrowDown") { $("line").value = hpos < hist.length - 1 ? hist[++hpos] : (hpos = hist.length, ""); ev.preventDefault(); }
+  else if (ev.ctrlKey && ev.key.toLowerCase() === "c" && !getSelection().toString()) { term.sendCtrlC(); ev.preventDefault(); }
+});
+$("ctrlc").onclick = () => term.sendCtrlC();
+$("clear").onclick = () => { out.textContent = ""; lastKind = ""; };
+
+$("baudget").onclick = async () => {
+  try { const b = await bl1.getBaud(); $("baud").value = String(b); log(`dongle is at ${b} baud\n`, "sys"); }
+  catch (e) { log("AT failed: " + e.message + "\n", "sys"); }
+};
+$("baudset").onclick = async () => {
+  const bps = Number($("baud").value);
+  try {
+    await bl1.setBaud(bps);
+    log(`dongle set to ${bps} and restarting: reconnect in about 6 seconds. Match the radio's UART (115200 for PACKET/P) or it will answer nothing.\n`, "sys");
+  } catch (e) { log("AT failed: " + e.message + "\n", "sys"); }
+};
+
+// On https://<user>.github.io/<repo>/ link to https://github.com/<user>/<repo>; elsewhere the link stays hidden
+{
+  const m = /^([^.]+)\.github\.io$/.exec(location.hostname), repo = location.pathname.split("/")[1];
+  if (m && repo) { $("repo").href = `https://github.com/${m[1]}/${repo}`; $("repo").hidden = false; }
+}
+if (!BL1.isSupported()) { $("unsupported").style.display = "block"; $("connect").disabled = true; }
+log("Click Connect and choose TIDRADIO KIT. Plug the dongle into the radio first.\n", "sys");
+</script>
+</body>
+</html>

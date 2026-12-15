@@ -1,0 +1,117 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>tidradio-bl1 mock tests</title>
+<pre id="out">running…</pre>
+<script src="../dist/bl1.js"></script>
+<script>
+// Tests against a mock of the dongle (no hardware). Open in a browser, or:
+//   chrome.exe --headless=new --dump-dom file:///.../tests/mock-test.html   (the result is in #out)
+const { BL1, TextTerminal, BAUD_CODES, uuid16, UUIDS } = TidradioBL1;
+const enc = new TextEncoder(), dec = new TextDecoder();
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+
+class MockChar extends EventTarget {
+  constructor(uuid, props, onWrite) { super(); this.uuid = uuid; this.properties = props; this.onWrite = onWrite; this.writes = []; }
+  async startNotifications() { return this; }
+  notify(bytes) { const b = Uint8Array.from(bytes); this.value = new DataView(b.buffer); this.dispatchEvent(new Event("characteristicvaluechanged")); }
+  async writeValueWithResponse(v) { this.writes.push({ mode: "resp", bytes: Uint8Array.from(v) }); this.onWrite?.(Uint8Array.from(v), "resp"); }
+  async writeValueWithoutResponse(v) { this.writes.push({ mode: "noresp", bytes: Uint8Array.from(v) }); this.onWrite?.(Uint8Array.from(v), "noresp"); }
+}
+function mockDongle({ baud = 115200 } = {}) {
+  const dev = new EventTarget(); dev.name = "TIDRADIO KIT";
+  const st = { baud, log: [], radioReply: null };
+  const rx = new MockChar(UUIDS.RX, { notify: true });
+  const atReply = new MockChar(UUIDS.AT_REPLY, { notify: true });
+  const tx = new MockChar(UUIDS.TX, { write: true, writeWithoutResponse: true }, bytes => st.radioReply?.(bytes, rx));
+  const at = new MockChar(UUIDS.AT, { write: true }, (bytes, mode) => {
+    const cmd = dec.decode(bytes).trim(); st.log.push(cmd);
+    if (mode !== "resp") return;                       // the real dongle ignores AT without response
+    const send = s => setTimeout(() => atReply.notify(enc.encode(s)), 5);
+    if (cmd === "AT+NAME?") send("\r\n+NAME: TIDRADIO KIT\r\nOK");
+    else if (cmd === "AT+BAUD?") send(`+BAUD: ${st.baud}bps\r\nOK`);
+    else if (cmd.startsWith("AT+BAUD=")) { const code = Number(cmd.slice(8)); const m = { 2: 9600, 5: 38400, 6: 57600, 7: 115200 }; if (m[code]) st.baud = m[code]; }
+    else if (cmd === "AT+RST") { send("\r\nOK\0\0\0\0\0\0\0"); setTimeout(() => { dev.gatt.connected = false; dev.dispatchEvent(new Event("gattserverdisconnected")); }, 20); }
+    else send("\r\nERROR");
+  });
+  const chars = { [UUIDS.RX]: rx, [UUIDS.TX]: tx, [UUIDS.AT_REPLY]: atReply, [UUIDS.AT]: at };
+  dev.gatt = { connected: false,
+    async connect() { this.connected = true; return { getPrimaryService: async () => ({ getCharacteristic: async u => chars[u] }) }; },
+    disconnect() { this.connected = false; dev.dispatchEvent(new Event("gattserverdisconnected")); } };
+  return { dev, st, rx, tx, at, atReply, bluetooth: { requestDevice: async () => dev } };
+}
+
+const tests = [];
+const test = (name, fn) => tests.push([name, fn]);
+const eq = (a, b, msg) => { if (JSON.stringify(a) !== JSON.stringify(b)) throw new Error(`${msg || "mismatch"}: got ${JSON.stringify(a)}, want ${JSON.stringify(b)}`); };
+const rejects = async (p, code) => { try { await p; } catch (e) { if (code && e.code !== code) throw new Error(`wrong error code ${e.code} (${e.message}), want ${code}`); return; } throw new Error("expected a rejection"); };
+async function connected(o) { const m = mockDongle(o); const bl = new BL1({ bluetooth: m.bluetooth, atTimeoutMs: 300 }); await bl.connect(); return { m, bl }; }
+
+test("connect and getName", async () => { const { bl } = await connected(); eq(bl.connected, true); eq(await bl.getName(), "TIDRADIO KIT"); });
+test("getBaud", async () => { const { bl } = await connected({ baud: 9600 }); eq(await bl.getBaud(), 9600); });
+test("AT commands use write-with-response on FF22", async () => { const { bl, m } = await connected(); await bl.getBaud(); eq(m.at.writes.map(w => w.mode), ["resp"]); });
+test("AT bytes are the command plus CR LF", async () => { const { bl, m } = await connected(); await bl.getName(); eq(Array.from(m.at.writes[0].bytes), Array.from(enc.encode("AT+NAME?\r\n"))); });
+test("concurrent AT commands do not interleave", async () => { const { bl } = await connected(); const [n, b] = await Promise.all([bl.getName(), bl.getBaud()]); eq([n, b], ["TIDRADIO KIT", 115200]); });
+test("unanswered AT times out", async () => { const { bl, m } = await connected(); m.at.onWrite = () => {}; await rejects(bl.at("AT+NAME?"), "TIMEOUT"); });
+test("AT ERROR reply rejects", async () => { const { bl } = await connected(); await rejects(bl.at("AT+NOPE"), "AT_ERROR"); });
+test("setBaud rejects a rate the dongle lacks", async () => { const { bl } = await connected(); await rejects(bl.setBaud(230400), "BAD_ARGS"); });
+test("setBaud writes the code then AT+RST, and the link drops", async () => {
+  const { bl, m } = await connected(); let dropped = false; bl.on("disconnect", () => { dropped = true; });
+  await bl.setBaud(57600); await sleep(80);
+  eq(m.st.log, ["AT+BAUD=6", "AT+RST"]); eq(m.st.baud, 57600); eq(dropped, true); eq(bl.connected, false);
+});
+test("BAUD_CODES", async () => eq(BAUD_CODES, { 9600: 2, 38400: 5, 57600: 6, 115200: 7 }));
+test("write splits into 20-byte chunks, in order, without response", async () => {
+  const { bl, m } = await connected(); await bl.write(Uint8Array.from({ length: 45 }, (_, i) => i));
+  eq(m.tx.writes.map(w => w.bytes.length), [20, 20, 5]); eq(m.tx.writes.map(w => w.mode), ["noresp", "noresp", "noresp"]);
+  eq(Array.from(m.tx.writes[2].bytes), [40, 41, 42, 43, 44]);
+});
+test("a string is sent as UTF-8", async () => { const { bl, m } = await connected(); await bl.write("é\r"); eq(Array.from(m.tx.writes[0].bytes), [0xc3, 0xa9, 13]); });
+test("concurrent writes keep their order", async () => {
+  const { bl, m } = await connected(); await Promise.all([bl.write([1, 2]), bl.write([3, 4]), bl.write([5])]);
+  eq(m.tx.writes.flatMap(w => Array.from(w.bytes)), [1, 2, 3, 4, 5]);
+});
+test("data events carry what the radio sends", async () => {
+  const { bl, m } = await connected(); const got = []; bl.on("data", b => got.push(...b)); m.rx.notify([1, 2, 3]); m.rx.notify([4]); eq(got, [1, 2, 3, 4]);
+});
+test("readExactly waits across notifications", async () => {
+  const { bl, m } = await connected(); const p = bl.readExactly(5); m.rx.notify([1, 2]); m.rx.notify([3, 4, 5, 6]); eq(Array.from(await p), [1, 2, 3, 4, 5]); eq(bl.pending, 1);
+});
+test("readUntil with a terminator predicate", async () => {
+  const { bl, m } = await connected(); const p = bl.readUntil(b => { const i = b.indexOf(0x0a); return i < 0 ? false : i + 1; }); m.rx.notify(enc.encode("ab")); m.rx.notify(enc.encode("c\nrest"));
+  eq(dec.decode(await p), "abc\n"); eq(bl.pending, 4);
+});
+test("readExactly times out", async () => { const { bl } = await connected(); await rejects(bl.readExactly(3, { timeoutMs: 40 }), "TIMEOUT"); });
+test("request: reply arriving before the write resolves is not lost", async () => {
+  const { bl, m } = await connected(); m.st.radioReply = (bytes, rx) => rx.notify([0xaa, 0xbb, 0xcc]);
+  eq(Array.from(await bl.request([0x52], { until: 3 })), [0xaa, 0xbb, 0xcc]);
+});
+test("request flushes stale bytes first", async () => {
+  const { bl, m } = await connected(); m.rx.notify([9, 9, 9]); m.st.radioReply = (b, rx) => rx.notify([1, 2]);
+  eq(Array.from(await bl.request([0x52], { until: 2 })), [1, 2]);
+});
+test("a disconnect rejects a pending read", async () => { const { bl } = await connected(); const p = bl.readExactly(4, { timeoutMs: 1000 }); bl.disconnect(); await rejects(p, "DISCONNECTED"); });
+test("write when disconnected rejects", async () => { const { bl } = await connected(); bl.disconnect(); await rejects(bl.write([1]), "DISCONNECTED"); });
+test("connect twice is refused", async () => { const { bl } = await connected(); await rejects(bl.connect(), "BUSY"); });
+test("no bluetooth object", async () => { await rejects(new BL1({ bluetooth: null }).connect(), "UNSUPPORTED"); });
+test("TextTerminal: CR LF split across chunks, one newline", async () => {
+  const { bl, m } = await connected(); const t = new TextTerminal(bl); let s = ""; t.on("text", x => (s += x)); m.rx.notify(enc.encode("a\r")); m.rx.notify(enc.encode("\nb\rc")); eq(s, "a\nb\nc");
+});
+test("TextTerminal: UTF-8 split across chunks, ANSI removed", async () => {
+  const { bl, m } = await connected(); const t = new TextTerminal(bl); let s = ""; t.on("text", x => (s += x));
+  const b = enc.encode("é"); m.rx.notify([b[0]]); m.rx.notify([b[1]]); m.rx.notify(enc.encode("\x1b[31mred\x1b[0m")); eq(s, "éred");
+});
+test("TextTerminal.sendLine appends CR, sendCtrlC sends 0x03", async () => {
+  const { bl, m } = await connected(); const t = new TextTerminal(bl); await t.sendLine("MYCALL"); await t.sendCtrlC();
+  eq(m.tx.writes.flatMap(w => Array.from(w.bytes)), [...enc.encode("MYCALL\r"), 3]);
+});
+
+(async () => {
+  const results = [];
+  for (const [name, fn] of tests) { try { await fn(); results.push("PASS " + name); } catch (e) { results.push("FAIL " + name + "\n     " + e.message); } }
+  const failed = results.filter(r => r.startsWith("FAIL")).length;
+  document.getElementById("out").textContent = results.join("\n") + `\n\n${results.length - failed}/${results.length} passed${failed ? "  FAILED" : ""}`;
+  document.title = failed ? "FAILED" : "PASSED";
+  // When served by tests/serve.py, hand the result back (headless Chrome cannot print it from WSL)
+  fetch("/__result", { method: "POST", body: document.getElementById("out").textContent }).catch(() => {});
+})();
+</script>

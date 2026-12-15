@@ -1,0 +1,21 @@
+# built by build-site.sh for GitHub Pages
+_site/
+
+# built from tools/windows/*.cs by build.ps1
+tools/windows/*.exe
+tools/windows/*.obj
+tools/windows/*.pdb
+
+# a HAR capture of the vendor's site holds session cookies and the vendor's own scripts: never commit
+*.har
+# a patched copy of the vendor's script, made for Chrome Local Overrides (see docs/DISCOVERY.md)
+odm-override/
+
+node_modules/
+__pycache__/
+*.pyc
+*.log
+.DS_Store
+.vscode/
+.idea/
+.claude/

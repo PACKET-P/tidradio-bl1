@@ -1,0 +1,12 @@
+{
+  "name": "tidradio-bl1",
+  "version": "0.1.0",
+  "license": "MIT",
+  "description": "Web Bluetooth library for the TIDRADIO TD-BL-1 wireless programming adapter: a radio serial pipe plus the dongle's AT settings",
+  "main": "dist/bl1.js",
+  "module": "src/bl1.mjs",
+  "exports": { ".": { "import": "./src/bl1.mjs", "require": "./dist/bl1.js" } },
+  "files": ["src", "dist", "docs", "demo"],
+  "scripts": { "build": "./build.sh" },
+  "keywords": ["bluetooth", "web-bluetooth", "ble", "tidradio", "programming", "radio", "serial"]
+}

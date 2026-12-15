@@ -1,0 +1,15 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>module smoke test</title>
+<pre id="out">running…</pre>
+<script type="module">
+// The ES module build must export the same API as the classic script.
+import * as M from "../src/bl1.mjs";
+const names = ["BL1", "BL1Error", "TextTerminal", "BAUD_CODES", "UUIDS", "uuid16"];
+const res = names.map(n => (n in M ? "PASS" : "FAIL") + " exports " + n);
+res.push((M.uuid16(0xff02) === "0000ff02-0000-1000-8000-00805f9b34fb" ? "PASS" : "FAIL") + " uuid16");
+res.push((M.BAUD_CODES[115200] === 7 ? "PASS" : "FAIL") + " BAUD_CODES");
+const text = res.join("\n") + `\n\n${res.some(r => r.startsWith("FAIL")) ? "FAILED" : "OK"}`;
+document.getElementById("out").textContent = text;
+fetch("/__result", { method: "POST", body: text }).catch(() => {});
+</script>

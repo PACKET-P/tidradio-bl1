@@ -1,0 +1,20 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>demo smoke test</title>
+<pre id="out">running…</pre>
+<iframe id="f" src="../demo/terminal.html" style="width:900px;height:500px"></iframe>
+<script>
+// Loads the demo page and checks it ran: its script writes a hint to #out and wires the buttons.
+document.getElementById("f").addEventListener("load", () => {
+  const d = document.getElementById("f").contentDocument, w = document.getElementById("f").contentWindow;
+  const res = [];
+  res.push((d.getElementById("out").textContent.includes("Click Connect") ? "PASS" : "FAIL") + " demo script ran to its last line");
+  res.push((w.TidradioBL1 && w.TidradioBL1.BL1 ? "PASS" : "FAIL") + " library loaded as a classic script");
+  res.push((d.getElementById("connect").onclick ? "PASS" : "FAIL") + " connect button wired");
+  res.push((typeof w.navigator.bluetooth === "object" ? "PASS" : "INFO") + " navigator.bluetooth present");
+  const failed = res.filter(r => r.startsWith("FAIL")).length;
+  const text = res.join("\n") + `\n\n${failed ? "FAILED" : "OK"}`;
+  document.getElementById("out").textContent = text;
+  fetch("/__result", { method: "POST", body: text }).catch(() => {});
+});
+</script>
