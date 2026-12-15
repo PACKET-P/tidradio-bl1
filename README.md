@@ -1,5 +1,7 @@
 # tidradio-bl1
 
+<img align="right" width="150" alt="The TIDRADIO BL-1 wireless programming adapter" src="docs/images/bl1.jpg">
+
 A small Web Bluetooth library for the **TIDRADIO TD-BL-1** wireless programming adapter (advertises as
 `TIDRADIO KIT`), plus the protocol notes we worked out for it.
 
